@@ -4,11 +4,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/stellar/go-stellar-sdk/ingest"
+	"github.com/stellar/go-stellar-sdk/keypair"
+	"github.com/stellar/go-stellar-sdk/support/contractevents"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
@@ -71,6 +74,58 @@ func TestTransformOperation(t *testing.T) {
 		actualOutput, actualError := TransformOperation(test.input.operation, test.input.index, test.input.transaction, 0, test.input.ledgerClosedMeta, "")
 		assert.Equal(t, test.wantErr, actualError)
 		assert.Equal(t, test.wantOutput, actualOutput)
+	}
+}
+
+func TestAssetBalanceChangesRequireSuccessfulTransaction(t *testing.T) {
+	from := keypair.MustRandom().Address()
+	to := keypair.MustRandom().Address()
+	asset := xdr.MustNewCreditAsset("TESTER", from)
+
+	tests := []struct {
+		name        string
+		code        xdr.TransactionResultCode
+		wantChanges int
+	}{
+		{"successful", xdr.TransactionResultCodeTxSuccess, 1},
+		{"failed", xdr.TransactionResultCodeTxFailed, 0},
+		{"fee bump inner failed", xdr.TransactionResultCodeTxFeeBumpInnerFailed, 0},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			tx := makeInvocationTransaction(from, to, from, asset, big.NewInt(12345), contractevents.EventTypeTransfer)
+			tx.Result.Result.Result.Code = test.code
+
+			// The SAC transfer sits in a successful contract call in every case
+			sorobanMeta := tx.UnsafeMeta.V3.SorobanMeta
+			sorobanMeta.DiagnosticEvents = []xdr.DiagnosticEvent{
+				{InSuccessfulContractCall: true, Event: sorobanMeta.Events[0]},
+			}
+
+			op := tx.Envelope.Operations()[0]
+			op.Body.InvokeHostFunctionOp.HostFunction = xdr.HostFunction{
+				Type: xdr.HostFunctionTypeHostFunctionTypeInvokeContract,
+				InvokeContract: &xdr.InvokeContractArgs{
+					ContractAddress: xdr.ScAddress{
+						Type:       xdr.ScAddressTypeScAddressTypeContract,
+						ContractId: &xdr.ContractId{},
+					},
+					FunctionName: "transfer",
+				},
+			}
+
+			details, err := extractOperationDetails(op, tx, 0, networkPassphrase)
+			assert.NoError(t, err)
+			assert.NotNil(t, details["asset_balance_changes"])
+			assert.Len(t, details["asset_balance_changes"], test.wantChanges)
+
+			wrapper := transactionOperationWrapper{transaction: tx, operation: op, ledgerSequence: 1, network: networkPassphrase}
+			details, err = wrapper.Details()
+			assert.NoError(t, err)
+			assert.NotNil(t, details["asset_balance_changes"])
+			assert.Len(t, details["asset_balance_changes"], test.wantChanges)
+		})
 	}
 }
 

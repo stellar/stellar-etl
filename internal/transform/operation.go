@@ -1886,6 +1886,12 @@ func filterEvents(diagnosticEvents []xdr.DiagnosticEvent) []xdr.ContractEvent {
 func (operation *transactionOperationWrapper) parseAssetBalanceChangesFromContractEvents() ([]map[string]interface{}, error) {
 	balanceChanges := []map[string]interface{}{}
 
+	// InSuccessfulContractCall describes the contract call, not the transaction. A failed
+	// transaction can still carry SAC events, but no funds moved.
+	if !operation.transaction.Result.Successful() {
+		return balanceChanges, nil
+	}
+
 	diagnosticEvents, err := operation.transaction.GetDiagnosticEvents()
 	if err != nil {
 		// this operation in this context must be an InvokeHostFunctionOp, therefore V3Meta should be present
@@ -1920,6 +1926,12 @@ func (operation *transactionOperationWrapper) parseAssetBalanceChangesFromContra
 
 func parseAssetBalanceChangesFromContractEvents(transaction ingest.LedgerTransaction, network string) ([]map[string]interface{}, error) {
 	balanceChanges := []map[string]interface{}{}
+
+	// InSuccessfulContractCall describes the contract call, not the transaction. A failed
+	// transaction can still carry SAC events, but no funds moved.
+	if !transaction.Result.Successful() {
+		return balanceChanges, nil
+	}
 
 	diagnosticEvents, err := transaction.GetDiagnosticEvents()
 	if err != nil {
